@@ -116,6 +116,18 @@ class HipnucImu : public Device {
 
   void FindAndDecodePackets();
 
+  // 逐字节状态机解包（不依赖滑动窗口缓存）
+  static constexpr u8 kStateSyncByte1 = 0x5A;
+  static constexpr u8 kStateSyncByte2 = 0xA5;
+  static constexpr u16 kStateHeaderSize = 6;
+  enum class SmscState : u8 {
+    kSync,    ///< 等待同步字 0x5A 0xA5
+    kHeader,  ///< 读取头部长度和CRC
+    kPayload, ///< 读取负载数据
+  };
+  void DecodeByByte(u8 byte);
+  void SmscRxCallback(etl::span<const u8> data);
+
   hal::AsyncReadable *serial_;
   hipnuc_raw_t raw_{};  ///< HiPNUC SDK里定义的原始数据
 
@@ -124,6 +136,11 @@ class HipnucImu : public Device {
   u16 window_data_len_{0};                   ///< 窗口中有效数据长度
 
   HipnucPacketType last_packet_type_{kNone};
+
+  // 状态机成员变量
+  SmscState smsc_state_{SmscState::kSync};
+  u16 smsc_offset_{0};
+  u16 smsc_expected_len_{0};
 
   // 通用数据
   u16 main_status_{0};

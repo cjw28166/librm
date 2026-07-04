@@ -316,4 +316,70 @@ void HipnucImu::ProcessHi83Packet() {
   }
 }
 
+// ==================== 逐字节状态机解包 ====================
+
+void HipnucImu::SmscRxCallback(etl::span<const u8> data) {
+  for (u16 i = 0; i < data.size(); i++) {
+    DecodeByByte(data[i]);
+  }
+}
+
+void HipnucImu::DecodeByByte(u8 byte) {
+  switch (smsc_state_) {
+    case SmscState::kSync: {
+      // 2字节移位寄存器检测同步头 0x5A 0xA5
+      raw_.buf[0] = raw_.buf[1];
+      raw_.buf[1] = byte;
+      if (raw_.buf[0] == kStateSyncByte1 && raw_.buf[1] == kStateSyncByte2) {
+        smsc_offset_ = 2;
+        smsc_state_ = SmscState::kHeader;
+      }
+      break;
+    }
+
+    case SmscState::kHeader: {
+      raw_.buf[smsc_offset_++] = byte;
+      if (smsc_offset_ == kStateHeaderSize) {
+        smsc_expected_len_ =
+            static_cast<u16>(raw_.buf[2]) | (static_cast<u16>(raw_.buf[3]) << 8);
+        if (smsc_expected_len_ == 0 || smsc_expected_len_ > HIPNUC_MAX_RAW_SIZE - kStateHeaderSize) {
+          smsc_state_ = SmscState::kSync;
+        } else {
+          smsc_state_ = SmscState::kPayload;
+        }
+      }
+      break;
+    }
+
+    case SmscState::kPayload: {
+      if (smsc_offset_ >= HIPNUC_MAX_RAW_SIZE) {
+        smsc_state_ = SmscState::kSync;
+        break;
+      }
+      raw_.buf[smsc_offset_++] = byte;
+      if (smsc_offset_ == kStateHeaderSize + smsc_expected_len_) {
+        raw_.len = smsc_expected_len_;
+        const int result = hipnuc_decode(&raw_);
+        if (result > 0) {
+          ReportStatus(kOk);
+          if (raw_.hi91.tag == kHi91) {
+            last_packet_type_ = kHi91;
+            ProcessHi91Packet();
+          } else if (raw_.hi81.tag == kHi81) {
+            last_packet_type_ = kHi81;
+            ProcessHi81Packet();
+          } else if (raw_.hi83.tag == kHi83) {
+            last_packet_type_ = kHi83;
+            ProcessHi83Packet();
+          }
+        } else {
+          ReportStatus(kFault);
+        }
+        smsc_state_ = SmscState::kSync;
+      }
+      break;
+    }
+  }
+}
+
 }  // namespace rm::device
